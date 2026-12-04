@@ -151,8 +151,9 @@ launchctl print "gui/$(id -u)/io.github.byluismoya.Nova" | grep -E 'state|pid'
 - Haz clic en el **termómetro 🌡** de la barra de menú para abrir el desplegable.
 - El desplegable tiene dos pestañas, **Temperatura** y **Potencia**. En
   Temperatura ves el máximo por componente con color por severidad y una
-  **sparkline** de su evolución bajo cada uno; activa **"Ver todos los
-  sensores"** para la lista completa. En Potencia, la presión térmica, el
+  **sparkline** de su evolución bajo cada uno; bajo el SSD, además, el **espacio
+  usado del disco** (GB y %, contando el purgable como libre, como el Finder;
+  se relee cada ~30 s). Activa **"Ver todos los sensores"** para la lista completa. En Potencia, la presión térmica, el
   consumo total con su sparkline y las barras por bloque.
 - **"Ventana"** abre la vista detallada con las mismas dos pestañas y **gráficas
   grandes**: una línea por componente en Temperatura, y **área apilada por

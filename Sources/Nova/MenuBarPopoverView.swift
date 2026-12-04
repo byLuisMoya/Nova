@@ -60,7 +60,11 @@ struct MenuBarPopoverView: View {
         let base: CGFloat = 20       // padding vertical
         let groupUnit: CGFloat = 72  // fila de grupo + tarjeta sparkline + espaciado
         let sensorUnit: CGFloat = 24 // fila de sensor + espaciado
+        let diskUnit: CGFloat = 26   // ocupación del disco bajo el SSD
         var h = base + CGFloat(vm.groups.count) * groupUnit
+        if vm.diskUsage != nil, vm.groups.contains(where: { $0.category == .ssd }) {
+            h += diskUnit
+        }
         if ui.showAll {
             let sensors = vm.groups.reduce(0) { $0 + $1.sensors.count }
             h += CGFloat(sensors) * sensorUnit
@@ -295,7 +299,36 @@ struct MenuBarPopoverView: View {
                 Sparkline(points: points, color: group.severity.color)
                     .sparklineCard(group.severity.color, height: 26)
             }
+            if group.category == .ssd, let disk = vm.diskUsage {
+                diskUsageRow(disk)
+            }
         }
+    }
+
+    /// Ocupación del disco de arranque: texto + barra fina, bajo la gráfica del SSD.
+    private func diskUsageRow(_ disk: DiskUsage) -> some View {
+        VStack(spacing: 3) {
+            HStack {
+                Text("\(disk.usedFormatted) usados de \(disk.totalFormatted)")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(disk.percent) %")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(disk.color)
+            }
+            .font(.caption)
+            .monospacedDigit()
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.2))
+                    Capsule().fill(disk.color)
+                        .frame(width: geo.size.width * min(max(disk.fraction, 0), 1))
+                }
+            }
+            .frame(height: 4)
+        }
+        .padding(.leading, 30)
     }
 
     private func sensorRow(_ sensor: TemperatureSensor) -> some View {

@@ -17,6 +17,8 @@ final class ThermalViewModel: ObservableObject {
     /// logra leer RPM (`fans` vacío pero `fanCount > 0`).
     @Published private(set) var fanCount: Int = 0
     @Published private(set) var thermalPressure: ThermalPressure = .nominal
+    /// Ocupación del disco de arranque (se muestra bajo la fila del SSD).
+    @Published private(set) var diskUsage: DiskUsage?
 
     // Histórico para las gráficas (buffer circular por serie).
     @Published private(set) var tempHistory: [SensorCategory: [HistoryPoint]] = [:]
@@ -34,6 +36,11 @@ final class ThermalViewModel: ObservableObject {
     private var timer: Timer?
     private let queue = DispatchQueue(label: "io.github.byluismoya.Nova.sensors", qos: .utility)
     private var didStart = false
+    /// El espacio en disco cambia despacio y calcular el disponible (con el
+    /// purgable) no es gratis: se lee en la primera vuelta y luego cada 15.
+    /// Solo se toca desde `queue`.
+    private var diskTick = 0
+    private let diskEvery = 15
 
     // MARK: - Ciclo de vida
 
@@ -74,7 +81,11 @@ final class ThermalViewModel: ObservableObject {
             let power = PowerReader.read()
             let fans = FanReader.read()
             let fanCount = FanReader.count()
+            let readDisk = self.diskTick % self.diskEvery == 0
+            self.diskTick += 1
+            let disk = readDisk ? DiskUsageReader.read() : nil
             DispatchQueue.main.async {
+                if readDisk, self.diskUsage != disk { self.diskUsage = disk }
                 self.apply(raw, power: power, fans: fans, fanCount: fanCount, at: Date())
             }
         }

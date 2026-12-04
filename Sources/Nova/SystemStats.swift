@@ -188,3 +188,53 @@ enum ThermalPressure {
         }
     }
 }
+
+// MARK: - Ocupación del disco de arranque
+
+/// Espacio del volumen de arranque, en bytes.
+struct DiskUsage: Equatable {
+    let total: Int64
+    let used: Int64
+
+    var fraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
+    var percent: Int { Int((fraction * 100).rounded()) }
+
+    /// Verde hasta el 80 %, ámbar hasta el 90 %, rojo por encima.
+    var color: Color {
+        switch fraction {
+        case ..<0.80: return .statusGreen
+        case ..<0.90: return .statusAmber
+        default:      return .statusRed
+        }
+    }
+
+    private static let formatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file           // base 10, como el Finder
+        f.allowedUnits = [.useGB, .useTB]
+        return f
+    }()
+
+    var usedFormatted: String { Self.formatter.string(fromByteCount: used) }
+    var totalFormatted: String { Self.formatter.string(fromByteCount: total) }
+}
+
+enum DiskUsageReader {
+    /// Lee la ocupación del volumen "/". "Disponible" es el que muestra el Finder
+    /// (`volumeAvailableCapacityForImportantUsage`, que cuenta el espacio purgable
+    /// como libre); si el sistema no lo da, se usa la capacidad libre a secas.
+    static func read() -> DiskUsage? {
+        // URL nueva en cada lectura: `URL` cachea sus valores de recurso.
+        let url = URL(fileURLWithPath: "/")
+        guard let v = try? url.resourceValues(forKeys: [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ]), let totalInt = v.volumeTotalCapacity, totalInt > 0 else { return nil }
+        let total = Int64(totalInt)
+        let available = v.volumeAvailableCapacityForImportantUsage
+            ?? v.volumeAvailableCapacity.map(Int64.init)
+        guard let available, available >= 0 else { return nil }
+        return DiskUsage(total: total, used: max(0, total - min(available, total)))
+    }
+}
