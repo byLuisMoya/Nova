@@ -328,7 +328,6 @@ struct MenuBarPopoverView: View {
             }
             .frame(height: 4)
         }
-        .padding(.leading, 30)
     }
 
     private func sensorRow(_ sensor: TemperatureSensor) -> some View {
