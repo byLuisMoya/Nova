@@ -21,7 +21,10 @@ final class ThermalViewModel: ObservableObject {
     @Published private(set) var diskUsage: DiskUsage?
 
     // Histórico para las gráficas (buffer circular por serie).
-    @Published private(set) var tempHistory: [SensorCategory: [HistoryPoint]] = [:]
+    /// Histórico de temperatura por componente: del máximo y de la media, para
+    /// enseñar el que elija el usuario sin perder la historia al cambiarlo.
+    @Published private(set) var tempMaxHistory: [SensorCategory: [HistoryPoint]] = [:]
+    @Published private(set) var tempAvgHistory: [SensorCategory: [HistoryPoint]] = [:]
     @Published private(set) var powerHistory: [PowerComponent.Kind: [HistoryPoint]] = [:]
     @Published private(set) var powerTotalHistory: [HistoryPoint] = []
 
@@ -137,12 +140,16 @@ final class ThermalViewModel: ObservableObject {
         let slot = sampleCount % historyCapacity
         sampleCount += 1
 
-        var temps = tempHistory
+        var maxes = tempMaxHistory
+        var avgs = tempAvgHistory
         for group in groups {
             append(HistoryPoint(time: now, value: group.maxValue, slot: slot),
-                   to: &temps[group.category, default: []])
+                   to: &maxes[group.category, default: []])
+            append(HistoryPoint(time: now, value: group.avgValue, slot: slot),
+                   to: &avgs[group.category, default: []])
         }
-        tempHistory = temps
+        tempMaxHistory = maxes
+        tempAvgHistory = avgs
 
         if let p = power {
             var byKind = powerHistory
@@ -168,13 +175,43 @@ final class ThermalViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Derivados para la barra de menú
+    // MARK: - Derivados para las vistas
 
-    /// Componente que se muestra en la barra de menú: la CPU (máximo de sus
-    /// núcleos P/E). Solo si el chip no publica sensores de CPU se cae al SoC.
-    /// GPU y SoC siguen visibles en el desplegable.
-    var menuBarComponents: [SensorGroup] {
-        if let cpu = groups.first(where: { $0.category == .cpu }) { return [cpu] }
-        return groups.first(where: { $0.category == .soc }).map { [$0] } ?? []
+    /// Histórico de un componente según su modo (media o máximo).
+    func tempHistory(_ category: SensorCategory, mode: AggregateMode) -> [HistoryPoint] {
+        (mode == .average ? tempAvgHistory : tempMaxHistory)[category] ?? []
+    }
+
+    /// Histórico de todos los componentes, cada uno en el modo que tenga elegido.
+    func tempHistory(using settings: AppSettings) -> [SensorCategory: [HistoryPoint]] {
+        Dictionary(uniqueKeysWithValues: SensorCategory.allCases.compactMap { c in
+            let points = tempHistory(c, mode: settings.mode(for: c))
+            return points.isEmpty ? nil : (c, points)
+        })
+    }
+
+    /// Un índice ya listo para la barra de menú.
+    struct MenuBarItem: Equatable {
+        let metric: MenuBarMetric
+        let text: String
+    }
+
+    /// Los índices elegidos para la barra, con su valor. Uno sin dato (p. ej. un
+    /// chip sin sensores de GPU) no sale. La CPU cae al SoC si el chip no
+    /// publica sensores de CPU, como antes.
+    func menuBarItems(using settings: AppSettings) -> [MenuBarItem] {
+        settings.orderedMenuBarMetrics.compactMap { metric in
+            guard let category = metric.category else {
+                return diskUsage.map { MenuBarItem(metric: metric, text: "\($0.percent)%") }
+            }
+            var group = groups.first(where: { $0.category == category })
+            if group == nil, category == .cpu {
+                group = groups.first(where: { $0.category == .soc })
+            }
+            guard let group else { return nil }
+            let celsius = group.value(settings.mode(for: group.category))
+            return MenuBarItem(metric: metric,
+                               text: "\(Int(settings.unit.convert(celsius).rounded()))°")
+        }
     }
 }

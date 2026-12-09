@@ -17,8 +17,10 @@ Incluye **gráficas de historial** (con **Swift Charts**): sparklines compactas 
 el desplegable y gráficas grandes en la ventana, con los últimos ~5 min de
 temperatura por componente y de consumo (área apilada por bloque).
 
-Tiene una ventana de **Preferencias** para elegir la **unidad de temperatura**
-(**°C / °F**), persistida en `UserDefaults` y aplicada al vuelo a toda la UI.
+Tiene una ventana de **Preferencias** para elegir **qué índices van en la barra
+de menú** (temperatura de CPU, GPU y SSD y espacio de disco), si cada componente
+enseña su **media o su máximo** (media por defecto) y la **unidad de
+temperatura** (**°C / °F**), persistidas en `UserDefaults` y aplicadas al vuelo.
 
 Lee los sensores térmicos a través de la API HID privada de IOKit
 (`IOHIDEventSystemClient`), la misma vía que usa
@@ -159,7 +161,8 @@ launchctl print "gui/$(id -u)/io.github.byluismoya.Nova" | grep -E 'state|pid'
 - **"Ventana"** abre la vista detallada con las mismas dos pestañas y **gráficas
   grandes**: una línea por componente en Temperatura, y **área apilada por
   bloque** (la suma de los bloques medibles) en Potencia.
-- El botón **⚙️** (junto a "Ventana") abre **Preferencias**, donde eliges la
+- El botón **⚙️** (junto a "Ventana") abre **Preferencias**, donde eliges los
+  índices de la barra de menú (al menos uno), media o máximo por componente y la
   unidad de temperatura **°C / °F**. El botón **🩺** (junto a "Salir") guarda el
   diagnóstico. **"Salir"** cierra la app (para reabrirla, ver arriba).
 
@@ -420,8 +423,12 @@ grupo para el máximo y la media, y las demás se muestran aparte como **pico** 
 la ventana detallada (`SensorReader.companionKeys`). En el M5 no hay claves
 consecutivas y no cambia nada.
 
-La **barra de menú** muestra la temperatura de la **CPU** (máximo de sus núcleos
-P/E); solo si el chip no expone sensores de CPU cae a la del SoC.
+La **barra de menú** muestra, antes de los servidores, los índices elegidos en
+Preferencias, cada uno con su icono (SF Symbols): `cpu` CPU, `display` GPU,
+`internaldrive` SSD y `chart.pie` espacio de disco. Por defecto solo la CPU, con
+la **media** de sus núcleos (o el máximo, si se elige). Un índice sin dato (un
+chip sin sensores de GPU) no sale, y la CPU cae al SoC si el chip no expone
+sensores de CPU.
 
 > Verificado en este Mac: se leen 44 sensores (`PMU tcal`, `PMU tdie*`,
 > `NAND CH0 temp`, `gas gauge battery`, …).
@@ -476,9 +483,13 @@ En `AppSettings.swift`:
   colores** se calculan sobre los °C reales, así que los umbrales no cambian.
 - Se inyecta con `@EnvironmentObject` en el desplegable y la ventana, de modo que
   al cambiar la unidad se refresca al vuelo todo (incluido el eje de la gráfica
-  grande). La barra de menú, que es AppKit, se suscribe a `settings.$unit` para
-  repintar su título. Las sparklines no se convierten: al no tener eje, la forma
-  es idéntica en °C y °F.
+  grande). La barra de menú, que es AppKit, se suscribe a la unidad, los
+  índices y los modos para repintar su título. Las sparklines no se convierten:
+  al no tener eje, la forma es idéntica en °C y °F.
+- **Media o máximo** por componente (`modes`, clave `aggregateModes`; media por
+  defecto) y los **índices de la barra** (`menuBarMetrics`, clave
+  `menuBarMetrics`; nunca vacío, por defecto solo la CPU). El ViewModel guarda el
+  historial de media y de máximo, así que cambiar el modo no borra la gráfica.
 - **Abrir al iniciar sesión** (`LoginItemManager.swift`): un toggle escribe o
   borra un LaunchAgent en `~/Library/LaunchAgents` — el **mismo** (label y ruta)
   que instala `install.sh`, así que ambas vías son intercambiables. No usa

@@ -277,7 +277,11 @@ struct MenuBarPopoverView: View {
     }()
 
     private func groupRow(_ group: SensorGroup) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        // Media o máximo según Preferencias; el color sigue al valor enseñado.
+        let mode = settings.mode(for: group.category)
+        let shown = group.value(mode)
+        let severity = Severity(value: shown)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Image(systemName: group.category.symbol)
                     .frame(width: 20)
@@ -286,18 +290,18 @@ struct MenuBarPopoverView: View {
                     .font(.system(.body, design: .rounded))
                 InfoHint(info: group.category.info)
                 Spacer()
-                Text(settings.unit.format(group.maxValue))
+                Text(settings.unit.format(shown))
                     .font(.system(.body, design: .rounded).weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(group.severity.color)
+                    .foregroundStyle(severity.color)
                 Circle()
-                    .fill(group.severity.color)
+                    .fill(severity.color)
                     .frame(width: 9, height: 9)
             }
-            let points = vm.tempHistory[group.category] ?? []
+            let points = vm.tempHistory(group.category, mode: mode)
             if points.count >= 2 {
-                Sparkline(points: points, color: group.severity.color)
-                    .sparklineCard(group.severity.color, height: 26)
+                Sparkline(points: points, color: severity.color)
+                    .sparklineCard(severity.color, height: 26)
             }
             if group.category == .ssd, let disk = vm.diskUsage {
                 diskUsageRow(disk)

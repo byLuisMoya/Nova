@@ -37,11 +37,12 @@ struct ContentView: View {
 
     private var temperatureTab: some View {
         VStack(spacing: 0) {
-            if vm.tempHistory.values.contains(where: { $0.count >= 2 }) {
+            let history = vm.tempHistory(using: settings)
+            if history.values.contains(where: { $0.count >= 2 }) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Últimos 5 min")
                         .font(.caption).foregroundStyle(.secondary)
-                    TempHistoryChart(history: vm.tempHistory, unit: settings.unit)
+                    TempHistoryChart(history: history, unit: settings.unit)
                         .frame(height: 160)
                 }
                 .padding(.horizontal, 12)
@@ -97,7 +98,8 @@ struct ContentView: View {
             Spacer()
             Text("máx \(settings.unit.format(group.maxValue)) · med \(settings.unit.format(group.avgValue))")
                 .font(.caption)
-                .foregroundStyle(group.severity.color)
+                // Mismo color que en el desplegable: el del valor elegido (media o máximo).
+                .foregroundStyle(Severity(value: group.value(settings.mode(for: group.category))).color)
                 .monospacedDigit()
             if let peak = group.peakValue {
                 Text("pico \(settings.unit.format(peak))")

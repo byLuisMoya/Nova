@@ -96,7 +96,7 @@ struct PowerComponent: Identifiable {
         var symbol: String {
             switch self {
             case .cpu:  return "cpu"
-            case .gpu:  return "cpu.fill"
+            case .gpu:  return "display"
             case .ane:  return "brain.head.profile"
             case .dram: return "memorychip"
             }

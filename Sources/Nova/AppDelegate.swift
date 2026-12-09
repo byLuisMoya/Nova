@@ -31,10 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         // --- Item de la barra de menú (junto a la batería) ---
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "thermometer.medium",
-                                   accessibilityDescription: "Nova")
+            // Cada índice lleva su propio icono dentro del título (ver
+            // `updateStatusTitle`); el botón no tiene imagen propia.
             button.imagePosition = .imageLeading
-            button.title = " --°"
+            button.title = "--"
             button.action = #selector(togglePopover(_:))
             button.target = self
         }
@@ -51,9 +51,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateStatusTitle() }
             .store(in: &cancellables)
-        // Al cambiar la unidad hay que repintar el título de la barra.
-        settings.$unit
-            .receive(on: RunLoop.main)
+        // Unidad, índices elegidos, media/máximo y espacio en disco cambian el
+        // título de la barra. `@Published` avisa antes de asignar: con la cola
+        // principal (que también corre mientras se arrastra un control) se
+        // repinta justo después, ya con el valor nuevo.
+        settings.$unit.map { _ in () }
+            .merge(with: settings.$modes.map { _ in () },
+                   settings.$menuBarMetrics.map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateStatusTitle() }
+            .store(in: &cancellables)
+        vm.$diskUsage
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateStatusTitle() }
             .store(in: &cancellables)
         setUpServers()
@@ -80,19 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         servers.compactMap { store in
             guard store.online, let cpu = store.snapshot?.cpu?.percent else { return nil }
             let text = NSMutableAttributedString(string: "  ", attributes: [.font: font])
-            text.append(NSAttributedString(attachment: Self.serverGlyph(font: font)))
+            text.append(NSAttributedString(attachment: Self.glyph("server.rack", label: "Servidor", font: font)))
             text.append(NSAttributedString(string: " \(Int(cpu.rounded()))%",
                                            attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
             return (store.id, text)
         }
     }
 
-    /// Símbolo `server.rack` para incrustar en el título. Se pinta con `labelColor` al dibujarse,
+    /// Símbolo SF para incrustar en el título. Se pinta con `labelColor` al dibujarse,
     /// porque una imagen dentro de un texto no se tiñe sola como el `image` del botón.
-    private static func serverGlyph(font: NSFont) -> NSTextAttachment {
+    private static func glyph(_ name: String, label: String, font: NSFont) -> NSTextAttachment {
         let attachment = NSTextAttachment()
         let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: "server.rack", accessibilityDescription: "Servidor")?
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: label)?
             .withSymbolConfiguration(config) else { return attachment }
         let size = symbol.size
         attachment.image = NSImage(size: size, flipped: false) { rect in
@@ -109,47 +118,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         guard let button = statusItem.button else { return }
         let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize,
                                                     weight: .medium)
-        let components = vm.menuBarComponents
-
         let segments = serverTitleSegments(font: font)
         serverSegments = segments.map { ($0.id, $0.text.size().width) }
-        if !segments.isEmpty {
-            // Con servidores, todo va en un título con atributos: temperatura y servidores en el
-            // mismo item, para que macOS no los separe.
-            let title = NSMutableAttributedString()
-            let lead = components.isEmpty ? "--°" : ""
-            title.append(NSAttributedString(string: " \(lead)", attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
-            if !components.isEmpty {
-                title.append(temperatureTitle(components, font: font))
-            }
-            segments.forEach { title.append($0.text) }
-            button.attributedTitle = title
-            return
-        }
+        let items = vm.menuBarItems(using: settings)
 
-        guard !components.isEmpty else {
+        let summary = items.map { "\($0.metric.label): \($0.text)" }
+        button.toolTip = summary.isEmpty ? nil : summary.joined(separator: "\n")
+        button.setAccessibilityLabel((["Nova"] + summary).joined(separator: ", "))
+
+        // Un solo índice y sin servidores: imagen plantilla + título normal, para
+        // que macOS lo adapte solo (claro/oscuro, barra activa/inactiva, resaltado).
+        if segments.isEmpty, items.count <= 1 {
+            let symbol = items.first?.metric.symbol ?? settings.orderedMenuBarMetrics.first?.symbol ?? "cpu"
+            let config = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
             button.attributedTitle = NSAttributedString(string: "")
-            button.title = " --°"
+            button.title = " \(items.first?.text ?? "--")"
             return
         }
 
-        // Solo la temperatura, sin nombre del componente ni color: título normal
-        // para que macOS lo adapte solo (claro/oscuro, barra activa/inactiva).
-        button.attributedTitle = NSAttributedString(string: "")
-        button.title = " \(temperatureText(components))"
+        // Varios índices o servidores: todo en un único título con iconos
+        // incrustados (estilo «icono + valor»), para que macOS no los separe.
+        button.image = nil
+        let title = NSMutableAttributedString()
+        if items.isEmpty {
+            title.append(NSAttributedString(string: "--", attributes: textAttributes(font)))
+        }
+        for (i, item) in items.enumerated() {
+            if i > 0 { title.append(NSAttributedString(string: "  ", attributes: textAttributes(font))) }
+            title.append(NSAttributedString(attachment: Self.glyph(item.metric.symbol,
+                                                                   label: item.metric.label, font: font)))
+            title.append(NSAttributedString(string: " \(item.text)", attributes: textAttributes(font)))
+        }
+        segments.forEach { title.append($0.text) }
+        button.attributedTitle = title
     }
 
-    /// Temperatura de la barra (CPU, o SoC como respaldo), sin nombre ni color.
-    private func temperatureText(_ components: [SensorGroup]) -> String {
-        components.map { "\(Int(settings.unit.convert($0.maxValue).rounded()))°" }
-            .joined(separator: "  ")
-    }
-
-    /// Versión con atributos para el título combinado con servidores, en el
-    /// color nativo de la barra.
-    private func temperatureTitle(_ components: [SensorGroup], font: NSFont) -> NSAttributedString {
-        NSAttributedString(string: temperatureText(components),
-                           attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+    private func textAttributes(_ font: NSFont) -> [NSAttributedString.Key: Any] {
+        [.font: font, .foregroundColor: NSColor.labelColor]
     }
 
     /// Escribe el informe de diagnóstico a un archivo y lo revela en el Finder.
@@ -298,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     func openPreferences() {
         if prefsWindow == nil {
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 380, height: 180),
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false

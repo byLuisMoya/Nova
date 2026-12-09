@@ -67,7 +67,7 @@ enum SensorCategory: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .cpu:     return "cpu"
-        case .gpu:     return "cpu.fill"
+        case .gpu:     return "display"
         case .soc:     return "memorychip"
         case .battery: return "battery.100"
         case .ssd:     return "internaldrive"
@@ -163,6 +163,11 @@ struct SensorGroup: Identifiable, Equatable {
     var avgValue: Double {
         guard !sensors.isEmpty else { return 0 }
         return sensors.map(\.value).reduce(0, +) / Double(sensors.count)
+    }
+
+    /// El valor que se enseña según el modo elegido (media o máximo).
+    func value(_ mode: AggregateMode) -> Double {
+        mode == .average ? avgValue : maxValue
     }
 
     /// El valor más alto de las claves de pico, si las hay.
