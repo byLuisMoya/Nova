@@ -61,11 +61,19 @@ typedef struct {
     double dram;   // vatios de la memoria (DRAM)
     double total;  // suma de los anteriores
     int    valid;  // 1 si la medida es fiable
+    // 1 si los contadores de CPU/ANE/DRAM avanzan. En macOS 27 se quedan
+    // congelados (solo "GPU Energy" sigue vivo) y entonces cpu/ane/dram valen 0
+    // sin significar nada: hay que mostrarlos como no disponibles.
+    int    blocksLive;
 } NovaPower;
 
 /// Lee la potencia actual. Mantiene estado interno (muestra + tiempo previos)
 /// entre llamadas; pensada para invocarse periódicamente (p. ej. cada 2 s).
 NovaPower NovaReadPower(void);
+
+/// Consumo total del equipo en vatios según el SMC (clave "PSTR": todo el Mac,
+/// pantalla incluida). Devuelve -1 si el equipo no publica esa clave.
+double NovaSystemPower(void);
 
 /// Número de ventiladores del equipo (0 en Macs sin ventilador, como los
 /// MacBook Air). Devuelve -1 si el SMC no está accesible.

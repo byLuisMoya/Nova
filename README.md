@@ -23,7 +23,8 @@ Tiene una ventana de **Preferencias** para elegir la **unidad de temperatura**
 Lee los sensores térmicos a través de la API HID privada de IOKit
 (`IOHIDEventSystemClient`), la misma vía que usa
 [exelban/stats](https://github.com/exelban/stats); la potencia vía **IOReport**
-(grupo `Energy Model`) y los ventiladores vía **AppleSMC**. **No requiere root**
+(grupo `Energy Model`) y el consumo total del equipo y los ventiladores vía
+**AppleSMC**. **No requiere root**
 ni entitlements. Al ser un binario suelto (no un `.app` con sandbox), la lectura
 funciona directamente.
 
@@ -157,7 +158,7 @@ launchctl print "gui/$(id -u)/io.github.byluismoya.Nova" | grep -E 'state|pid'
   consumo total con su sparkline y las barras por bloque.
 - **"Ventana"** abre la vista detallada con las mismas dos pestañas y **gráficas
   grandes**: una línea por componente en Temperatura, y **área apilada por
-  bloque** (la altura total es el consumo total) en Potencia.
+  bloque** (la suma de los bloques medibles) en Potencia.
 - El botón **⚙️** (junto a "Ventana") abre **Preferencias**, donde eliges la
   unidad de temperatura **°C / °F**. El botón **🩺** (junto a "Salir") guarda el
   diagnóstico. **"Salir"** cierra la app (para reabrirla, ver arriba).
@@ -410,6 +411,15 @@ Algunos chips (p. ej. el M5 base) solo publican por HID dies globales del SoC.
 Por eso la CPU y la GPU se leen además del **SMC** (claves `flt` `Tp**` → núcleos
 P, `Te**` → núcleos E, `Tg**` → GPU), enumeradas una sola vez al arrancar.
 
+En otros chips (p. ej. el **M3**) cada punto de medida publica varias claves
+**consecutivas**: `Tp00` (la temperatura), `Tp01` (la misma +6,5 °C fijos) y
+`Tp02` (el pico instantáneo, que salta hasta ~97 °C). Si un bloque tiene al
+menos dos grupos así y en todos las claves siguientes están por encima de la
+primera (la firma del desfase y del pico), Nova usa solo la primera de cada
+grupo para el máximo y la media, y las demás se muestran aparte como **pico** en
+la ventana detallada (`SensorReader.companionKeys`). En el M5 no hay claves
+consecutivas y no cambia nada.
+
 La **barra de menú** muestra la temperatura de la **CPU** (máximo de sus núcleos
 P/E); solo si el chip no expone sensores de CPU cae a la del SoC.
 
@@ -429,8 +439,12 @@ expone funciones limpias a Swift (`SystemStats.swift`):
   consumida (`IOReportCreateSamplesDelta`) desde la muestra anterior y se divide
   por el tiempo transcurrido → **vatios**. Se normaliza por la etiqueta de unidad
   (`nJ`/`µJ`/`mJ`/`J`) y se suman los canales agregados `CPU Energy`,
-  `GPU Energy`, `ANE` y `DRAM`. Verificado en un M5: ~1 W en reposo, ~10 W de CPU
-  bajo carga. Se enlaza `-lIOReport` en `Package.swift`.
+  `GPU Energy`, `ANE` y `DRAM`. Se enlaza `-lIOReport` en `Package.swift`.
+  **En macOS 27** los contadores de CPU, ANE y DRAM se quedan congelados (solo
+  `GPU Energy` avanza, verificado en M3 y M5): Nova lo detecta (el de CPU nunca
+  avanza) y los muestra como **n/d** en vez de 0 W.
+- **Consumo del equipo** — clave `PSTR` del SMC: todo el Mac, pantalla incluida.
+  Es el total que se muestra cuando existe; si no, la suma de los bloques.
 - **Ventiladores** — `AppleSMC` vía `IOConnectCallStructMethod` (selector 2):
   `FNum` da el número de ventiladores y `F<i>Ac` sus RPM (float). En Macs
   **sin ventilador** (p. ej. MacBook Air) `FNum` es 0 y la pestaña lo indica.
@@ -503,6 +517,7 @@ chip nuevo:
   decodificado y leídas dos veces con 1 s de diferencia: `~` marca las que
   cambian (lecturas en vivo; las fijas suelen ser umbrales) y `*` las que Nova
   usa como CPU/GPU.
+- **Todas** las claves `P*` del SMC (potencias), también leídas dos veces.
 - **Todos** los canales del grupo «Energy Model» de IOReport, con unidad, delta
   y vatios, sin filtrar por nombre.
 

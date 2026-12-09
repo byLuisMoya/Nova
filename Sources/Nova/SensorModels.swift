@@ -136,6 +136,8 @@ struct TemperatureSensor: Identifiable, Equatable {
     let name: String
     let value: Double
     let category: SensorCategory
+    /// Pico instantáneo o derivado de otra clave (ver `SensorReader.companionKeys`).
+    var isPeak: Bool = false
 
     // Identidad ESTABLE por nombre (los sensores HID tienen nombre único). Usar
     // un UUID nuevo por refresco haría que SwiftUI recreara todas las filas cada
@@ -149,7 +151,10 @@ struct TemperatureSensor: Identifiable, Equatable {
 
 struct SensorGroup: Identifiable, Equatable {
     let category: SensorCategory
+    /// Sensores que cuentan para máximo y media.
     let sensors: [TemperatureSensor]
+    /// Claves de pico o derivadas: no cuentan para máximo ni media.
+    var peaks: [TemperatureSensor] = []
 
     var id: String { category.id }
 
@@ -160,17 +165,24 @@ struct SensorGroup: Identifiable, Equatable {
         return sensors.map(\.value).reduce(0, +) / Double(sensors.count)
     }
 
+    /// El valor más alto de las claves de pico, si las hay.
+    var peakValue: Double? { peaks.map(\.value).max() }
+
     /// La severidad del grupo se basa en su valor máximo.
     var severity: Severity { Severity(value: maxValue) }
 
     /// Construye los grupos a partir de una lista plana de sensores,
-    /// respetando el orden canónico de las categorías.
+    /// respetando el orden canónico de las categorías. Un grupo que solo
+    /// tuviera picos (no debería pasar) los usa como sensores normales.
     static func build(from sensors: [TemperatureSensor]) -> [SensorGroup] {
         let grouped = Dictionary(grouping: sensors, by: \.category)
         return SensorCategory.allCases.compactMap { category in
             guard let items = grouped[category], !items.isEmpty else { return nil }
-            return SensorGroup(category: category,
-                               sensors: items.sorted { $0.value > $1.value })
+            let sorted = items.sorted { $0.value > $1.value }
+            let normal = sorted.filter { !$0.isPeak }
+            let peaks = sorted.filter(\.isPeak)
+            if normal.isEmpty { return SensorGroup(category: category, sensors: sorted) }
+            return SensorGroup(category: category, sensors: normal, peaks: peaks)
         }
     }
 }

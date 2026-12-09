@@ -153,10 +153,11 @@ struct MenuBarPopoverView: View {
             // Consumo por bloque.
             if let p = vm.power {
                 HStack {
-                    Label("Consumo", systemImage: "bolt.fill")
+                    Label(p.totalLabel, systemImage: "bolt.fill")
                         .font(.callout.weight(.semibold))
+                    InfoHint(info: p.sourceNote)
                     Spacer()
-                    Text(String(format: "%.2f W", p.total))
+                    Text(p.totalFormatted)
                         .font(.system(.callout, design: .rounded).weight(.bold))
                         .monospacedDigit()
                 }
@@ -164,9 +165,8 @@ struct MenuBarPopoverView: View {
                     Sparkline(points: vm.powerTotalHistory, color: .orange)
                         .sparklineCard(.orange, height: 34)
                 }
-                let peak = max(p.components.map(\.watts).max() ?? 1, 0.5)
                 ForEach(p.components) { c in
-                    PowerBar(component: c, peak: peak)
+                    PowerBar(component: c, peak: p.barPeak)
                 }
             } else {
                 HStack {

@@ -5,6 +5,9 @@ import CIOKitHID
 struct RawSensor {
     let name: String
     let value: Double
+    /// Clave secundaria del SMC (ver `markCompanions`): no es la temperatura del
+    /// punto sino un derivado o el pico instantáneo. No cuenta para máx/media.
+    var isPeak: Bool = false
 }
 
 /// Capa de acceso a los sensores de temperatura de Apple Silicon a través de
@@ -47,19 +50,104 @@ enum SensorReader {
     private static func readSMCSensors() -> [RawSensor] {
         var buffer = [NovaSMCTemperature](repeating: NovaSMCTemperature(), count: 256)
         let n = Int(NovaReadSMCTemperatures(&buffer, Int32(buffer.count)))
-        return buffer.prefix(max(0, n)).compactMap { t in
+        // Todas las claves, también las de lectura inválida: la estructura de
+        // grupos no debe cambiar porque una clave dé 0 en un refresco suelto.
+        let all: [(key: String, value: Double)] = buffer.prefix(max(0, n)).map { t in
             let key = withUnsafeBytes(of: t.key) { raw in
                 String(decoding: raw.prefix(4), as: UTF8.self)
             }
+            return (key, t.value)
+        }
+        let companions = companionKeys(all)
+        return all.compactMap { r in
             let label: String
-            switch key.dropFirst().first {
+            switch r.key.dropFirst().first {
             case "p": label = "CPU P-core"
             case "e": label = "CPU E-core"
             case "g": label = "GPU"
             default:  return nil
             }
-            guard t.value.isFinite, t.value > 0, t.value < 150 else { return nil }
-            return RawSensor(name: "\(label) \(key)", value: t.value)
+            guard r.value.isFinite, r.value > 0, r.value < 150 else { return nil }
+            return RawSensor(name: "\(label) \(r.key)", value: r.value,
+                             isPeak: companions.contains(r.key))
+        }
+    }
+
+    /// Bloques (Tp/Te/Tg) en los que ya se ha visto la disposición en grupos.
+    /// Una vez vista se recuerda: el pico puede bajar un instante y no queremos
+    /// que el máximo de la CPU salte entre refrescos. Protegido por `lock`
+    /// (lo leen la cola del ViewModel y el diagnóstico).
+    private static var groupedBlocks = Set<String>()
+
+    /// Claves secundarias (derivadas o pico) de las temperaturas del SMC.
+    ///
+    /// En algunos chips (M3) cada punto de medida publica varias claves de índice
+    /// consecutivo, p. ej. `Tp00`/`Tp01`/`Tp02`: la temperatura del punto, la
+    /// misma más un desfase fijo (+6,5 °C exactos en todas las parejas) y el pico
+    /// instantáneo, que salta hasta ~97 °C. Contarlas todas hacía que la CPU
+    /// marcase el pico. En otros (M5) solo hay una clave por punto, sin vecinas.
+    ///
+    /// Para no confundir núcleos reales con índices seguidos, un bloque solo se
+    /// trata así si tiene al menos dos grupos de claves seguidas y, en TODOS, cada
+    /// clave posterior está al menos 1 °C por encima de la primera (la firma del
+    /// desfase y del pico; núcleos distintos no son todos más calientes que su
+    /// vecino de índice anterior). Entonces se marcan todas menos la primera de
+    /// cada grupo. El índice es el valor en base 62 de los dos últimos caracteres.
+    static func companionKeys(_ readings: [(key: String, value: Double)]) -> Set<String> {
+        var result = Set<String>()
+        let byBlock = Dictionary(grouping: readings, by: { String($0.key.prefix(2)) })
+        for (block, items) in byBlock {
+            let indexed = items.compactMap { r in index(r.key).map { (r, $0) } }
+                .sorted { $0.1 < $1.1 }
+            // Grupos de índices consecutivos con más de una clave.
+            var runs: [[(key: String, value: Double)]] = []
+            var current: [(key: String, value: Double)] = []
+            var last = Int.min
+            for (r, i) in indexed {
+                if i == last + 1 { current.append(r) } else {
+                    if current.count > 1 { runs.append(current) }
+                    current = [r]
+                }
+                last = i
+            }
+            if current.count > 1 { runs.append(current) }
+            guard !runs.isEmpty else { continue }
+
+            lock.lock()
+            var grouped = groupedBlocks.contains(block)
+            if !grouped, runs.count >= 2 {
+                grouped = runs.allSatisfy { run in
+                    let head = run[0].value
+                    guard head.isFinite, head > 0, head < 150 else { return false }
+                    return run.dropFirst().allSatisfy { $0.value.isFinite && $0.value >= head + 1 }
+                }
+                if grouped { groupedBlocks.insert(block) }
+            }
+            lock.unlock()
+
+            if grouped {
+                for run in runs { for r in run.dropFirst() { result.insert(r.key) } }
+            }
+        }
+        return result
+    }
+
+    /// Índice de una clave SMC de 4 caracteres según sus dos últimos.
+    private static func index(_ key: String) -> Int? {
+        let chars = Array(key.utf8)
+        guard chars.count == 4, let hi = base62(chars[2]), let lo = base62(chars[3]) else {
+            return nil
+        }
+        return hi * 62 + lo
+    }
+
+    /// Valor de un carácter en el orden 0-9, A-Z, a-z (el de las claves SMC).
+    private static func base62(_ c: UInt8) -> Int? {
+        switch c {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return Int(c - UInt8(ascii: "0"))
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"): return Int(c - UInt8(ascii: "A")) + 10
+        case UInt8(ascii: "a")...UInt8(ascii: "z"): return Int(c - UInt8(ascii: "a")) + 36
+        default: return nil
         }
     }
 

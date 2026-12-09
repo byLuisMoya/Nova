@@ -31,7 +31,8 @@ enum Diagnostics {
         out += "-----------------------------------\n"
         for s in raw.sorted(by: { $0.value > $1.value }) {
             let category = SensorCategory.classify(s.name)
-            out += "\(pad(s.name, 34)) \(String(format: "%6.1f", s.value))°C   [\(category.rawValue)]\n"
+            let tag = category.rawValue + (s.isPeak ? " · pico" : "")
+            out += "\(pad(s.name, 34)) \(String(format: "%6.1f", s.value))°C   [\(tag)]\n"
         }
 
         // Resumen por componente.
@@ -40,12 +41,17 @@ enum Diagnostics {
         let sensors = raw.map {
             TemperatureSensor(name: $0.name,
                               value: $0.value,
-                              category: SensorCategory.classify($0.name))
+                              category: SensorCategory.classify($0.name),
+                              isPeak: $0.isPeak)
         }
         for g in SensorGroup.build(from: sensors) {
             out += "\(pad(g.category.rawValue, 8)) x\(g.sensors.count)"
             out += "   máx \(String(format: "%.1f", g.maxValue))°C"
-            out += "   med \(String(format: "%.1f", g.avgValue))°C\n"
+            out += "   med \(String(format: "%.1f", g.avgValue))°C"
+            if let peak = g.peakValue {
+                out += "   pico \(String(format: "%.1f", peak))°C (\(g.peaks.count) claves, fuera de máx/med)"
+            }
+            out += "\n"
         }
 
         out += appendPowerAndFans()
@@ -58,17 +64,22 @@ enum Diagnostics {
 
     /// Sección de potencia (IOReport), ventiladores (SMC) y presión térmica.
     private static func appendPowerAndFans() -> String {
-        var out = "\nPotencia (IOReport · Energy Model):\n"
-        out += "-----------------------------------\n"
+        var out = "\nPotencia (bloques: IOReport · Energy Model; equipo: SMC PSTR):\n"
+        out += "--------------------------------------------------------------\n"
         // Dos lecturas: la primera inicializa el estado interno del lector.
         _ = PowerReader.read()
         Thread.sleep(forTimeInterval: 0.3)
         if let p = PowerReader.read() {
-            out += "\(pad("CPU", 16))\(String(format: "%7.2f", p.cpu)) W\n"
-            out += "\(pad("GPU", 16))\(String(format: "%7.2f", p.gpu)) W\n"
-            out += "\(pad("Neural Engine", 16))\(String(format: "%7.2f", p.ane)) W\n"
-            out += "\(pad("Memoria (DRAM)", 16))\(String(format: "%7.2f", p.dram)) W\n"
-            out += "\(pad("TOTAL", 16))\(String(format: "%7.2f", p.total)) W\n"
+            func w(_ v: Double?) -> String { v.map { String(format: "%7.2f W", $0) } ?? "    n/d" }
+            out += "\(pad("CPU", 16))\(w(p.cpu))\n"
+            out += "\(pad("GPU", 16))\(w(p.gpu))\n"
+            out += "\(pad("Neural Engine", 16))\(w(p.ane))\n"
+            out += "\(pad("Memoria (DRAM)", 16))\(w(p.dram))\n"
+            out += "\(pad("Suma bloques", 16))\(w(p.blocksTotal))\n"
+            out += "\(pad("Equipo (SMC)", 16))\(w(p.system))\n"
+            if p.hasMissingBlocks {
+                out += "(n/d: los contadores de CPU/ANE/DRAM de IOReport no avanzan en este macOS)\n"
+            }
         } else {
             out += "No disponible.\n"
         }
@@ -92,8 +103,8 @@ enum Diagnostics {
     /// claves `T*` del SMC (leídas dos veces para distinguir las que cambian de
     /// las constantes, como umbrales) y todos los canales de energía de IOReport.
     /// Sirve para elegir las claves y canales correctos en un chip nuevo.
-    /// Tarda unos segundos (1 s de muestreo más dos recorridos de la tabla del
-    /// SMC): no llamar desde el hilo principal.
+    /// Tarda unos segundos (1 s de muestreo más cuatro recorridos de la tabla
+    /// del SMC): no llamar desde el hilo principal.
     private static func appendRawDumps() -> String {
         var out = "\n================================================\n"
         out += "Volcado crudo (para ajustar claves y canales)\n"
@@ -106,23 +117,25 @@ enum Diagnostics {
             out += "Nivel \(i):   \(name), \(cores) núcleos\n"
         }
 
-        let first = smcDump()
+        let firstT = smcDump("T"), firstP = smcDump("P")
         let channels = energyChannels(sleepMS: 1000)
-        let second = Dictionary(smcDump().map { ($0.key, $0) },
-                                uniquingKeysWith: { a, _ in a })
+        let secondT = smcDump("T"), secondP = smcDump("P")
+        // Las mismas marcas que usa la app: las de la lectura de sensores.
+        let peaks = Set(SensorReader.readTemperatureSensors()
+            .filter(\.isPeak)
+            .compactMap { $0.name.split(separator: " ").last.map(String.init) })
 
-        out += "\nClaves SMC T* (\(first.count)) · lectura 1 → lectura 2 (1 s después):\n"
+        out += "\nClaves SMC T* (\(firstT.count)) · lectura 1 → lectura 2 (1 s después):\n"
         out += "  «~» = el valor cambia (lectura en vivo) · «*» = Nova la usa como CPU/GPU\n"
+        out += "  «^» = Nova la trata como pico/derivada (fuera de máx/med)\n"
         out += "----------------------------------------------------------------------\n"
-        if first.isEmpty { out += "SMC no accesible.\n" }
-        for k in first.sorted(by: { $0.key < $1.key }) {
-            let a = k.formatted
-            let b = second[k.key]?.formatted ?? "—"
-            let changes = a != b ? "~" : " "
-            let used = k.usedByNova ? "*" : " "
-            out += "\(used)\(changes) \(k.key)  \(pad(k.type, 4)) \(pad(String(k.size), 2))  "
-            out += "\(pad(a, 22)) → \(b)\n"
+        out += smcTable(firstT, secondT) { k in
+            peaks.contains(k.key) ? "^" : (k.usedByNova ? "*" : " ")
         }
+
+        out += "\nClaves SMC P* (\(firstP.count), potencias en W) · lectura 1 → lectura 2:\n"
+        out += "----------------------------------------------------------------------\n"
+        out += smcTable(firstP, secondP) { k in k.key == "PSTR" ? "*" : " " }
 
         out += "\nCanales IOReport «Energy Model» (\(channels.count)) · media en 1 s:\n"
         out += "----------------------------------------------------------------------\n"
@@ -131,6 +144,22 @@ enum Diagnostics {
             let where_ = [c.group, c.subgroup].filter { !$0.isEmpty }.joined(separator: " / ")
             out += "\(pad(c.name, 28)) \(pad(c.unit, 4)) \(String(format: "%8.3f", c.watts)) W"
             out += "   Δ=\(c.delta)   [\(where_)]\n"
+        }
+        return out
+    }
+
+    /// Tabla de claves con su valor en dos lecturas. `mark` da el primer carácter.
+    private static func smcTable(_ first: [SMCKey], _ second: [SMCKey],
+                                 mark: (SMCKey) -> String) -> String {
+        guard !first.isEmpty else { return "SMC no accesible.\n" }
+        let later = Dictionary(second.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var out = ""
+        for k in first.sorted(by: { $0.key < $1.key }) {
+            let a = k.formatted
+            let b = later[k.key]?.formatted ?? "—"
+            let changes = a != b ? "~" : " "
+            out += "\(mark(k))\(changes) \(k.key)  \(pad(k.type, 4)) \(pad(String(k.size), 2))  "
+            out += "\(pad(a, 22)) → \(b)\n"
         }
         return out
     }
@@ -171,9 +200,9 @@ enum Diagnostics {
         }
     }
 
-    private static func smcDump() -> [SMCKey] {
+    private static func smcDump(_ prefix: Unicode.Scalar) -> [SMCKey] {
         var buffer = [NovaSMCKeyDump](repeating: NovaSMCKeyDump(), count: 2048)
-        let n = Int(NovaDumpSMCKeys(CChar(UInt8(ascii: "T")), &buffer, Int32(buffer.count)))
+        let n = Int(NovaDumpSMCKeys(CChar(UInt8(ascii: prefix)), &buffer, Int32(buffer.count)))
         return buffer.prefix(max(0, n)).map { d in
             let size = Int(d.size)
             let bytes = withUnsafeBytes(of: d.bytes) { Array($0.prefix(min(size, 32))) }

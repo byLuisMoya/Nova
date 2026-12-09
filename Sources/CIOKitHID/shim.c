@@ -48,6 +48,13 @@ static IOReportSubscriptionRef gSub = NULL;
 static CFMutableDictionaryRef gChannels = NULL;
 static CFDictionaryRef gPrevSample = NULL;
 static double gPrevTime = 0.0;
+// Lecturas seguidas en las que el contador de CPU no ha avanzado. En un sistema
+// donde funciona, la CPU nunca gasta 0 mJ entre dos lecturas; en macOS 27 el
+// contador está congelado. Se da por vivo si avanzó en alguna de las últimas
+// kBlocksLiveWindow lecturas (~10 s): un tic suelto tras despertar no deja la
+// CPU en 0 W para siempre, y un primer muestreo a 0 no la deja en n/d.
+#define kBlocksLiveWindow 5
+static int gCPUZeroStreak = kBlocksLiveWindow;   // arranca como "no vivo"
 
 static double monotonicSeconds(void) {
     struct timespec ts;
@@ -159,6 +166,11 @@ static NovaPower readPowerUnlocked(void) {
 
     gPrevSample = current; // retenida; se libera en la siguiente llamada
     gPrevTime = now;
+    if (p.valid) {
+        if (p.cpu > 0) gCPUZeroStreak = 0;
+        else if (gCPUZeroStreak < kBlocksLiveWindow) gCPUZeroStreak++;
+    }
+    p.blocksLive = gCPUZeroStreak < kBlocksLiveWindow;
     return p;
 }
 
@@ -219,7 +231,8 @@ static int smcRead(const char *key, SMCKeyData_t *val, SMCKeyInfoData *info) {
     memset(&out, 0, sizeof(out));
     in.key = smcKey(key);
     in.data8 = kSMCGetKeyInfo;
-    if (smcCall(&in, &out) != kIOReturnSuccess) return -1;
+    // `result` != 0: el SMC no tiene la clave (p. ej. 0x84) o falló la lectura.
+    if (smcCall(&in, &out) != kIOReturnSuccess || out.result != 0) return -1;
     *info = out.keyInfo;
 
     memset(&in, 0, sizeof(in));
@@ -227,7 +240,7 @@ static int smcRead(const char *key, SMCKeyData_t *val, SMCKeyInfoData *info) {
     in.key = smcKey(key);
     in.keyInfo.dataSize = info->dataSize;
     in.data8 = kSMCReadKey;
-    if (smcCall(&in, val) != kIOReturnSuccess) return -1;
+    if (smcCall(&in, val) != kIOReturnSuccess || val->result != 0) return -1;
     return 0;
 }
 
@@ -260,6 +273,24 @@ static double fanRPMUnlocked(int index) {
     float f;
     memcpy(&f, v.bytes, 4);
     return (double)f;
+}
+
+static double systemPowerUnlocked(void) {
+    if (smcOpen() != 0) return -1.0;
+    SMCKeyData_t v; SMCKeyInfoData info;
+    if (smcRead("PSTR", &v, &info) != 0 || info.dataSize < 4) return -1.0;
+    if (info.dataType != (('f' << 24) | ('l' << 16) | ('t' << 8) | ' ')) return -1.0;
+    float f;
+    memcpy(&f, v.bytes, 4);
+    if (!(f >= 0.0f && f < 1000.0f)) return -1.0;   // descarta NaN y basura
+    return (double)f;
+}
+
+double NovaSystemPower(void) {
+    os_unfair_lock_lock(&gSMCLock);
+    double w = systemPowerUnlocked();
+    os_unfair_lock_unlock(&gSMCLock);
+    return w;
 }
 
 int NovaFanCount(void) {

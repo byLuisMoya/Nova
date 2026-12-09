@@ -117,7 +117,8 @@ final class ThermalViewModel: ObservableObject {
         let mapped = raw.map {
             TemperatureSensor(name: $0.name,
                               value: $0.value,
-                              category: SensorCategory.classify($0.name))
+                              category: SensorCategory.classify($0.name),
+                              isPeak: $0.isPeak)
         }
         let newGroups = SensorGroup.build(from: mapped)
         if groups != newGroups { groups = newGroups }
@@ -145,14 +146,18 @@ final class ThermalViewModel: ObservableObject {
 
         if let p = power {
             var byKind = powerHistory
+            // Los bloques sin dato no se registran: así no salen en la gráfica.
             for c in p.components {
-                append(HistoryPoint(time: now, value: c.watts, slot: slot),
+                guard let watts = c.watts else { continue }
+                append(HistoryPoint(time: now, value: watts, slot: slot),
                        to: &byKind[c.kind, default: []])
             }
             powerHistory = byKind
-            var total = powerTotalHistory
-            append(HistoryPoint(time: now, value: p.total, slot: slot), to: &total)
-            powerTotalHistory = total
+            if let watts = p.total {
+                var total = powerTotalHistory
+                append(HistoryPoint(time: now, value: watts, slot: slot), to: &total)
+                powerTotalHistory = total
+            }
         }
     }
 

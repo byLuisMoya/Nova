@@ -92,8 +92,8 @@ struct TempHistoryChart: View {
     }
 }
 
-/// Historial de consumo: área apilada por bloque (la altura total es el consumo
-/// total), con leyenda y eje W.
+/// Historial de consumo: área apilada por bloque del SoC (la altura total es la
+/// suma de los bloques medibles, no el total del equipo), con leyenda y eje W.
 struct PowerHistoryChart: View {
     let history: [PowerComponent.Kind: [HistoryPoint]]
 

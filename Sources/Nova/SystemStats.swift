@@ -36,21 +36,56 @@ struct InfoHint: View {
 
 // MARK: - Potencia (vatios por bloque del SoC)
 
-/// Lectura instantánea del consumo por bloque, en vatios.
+/// Lectura instantánea del consumo por bloque, en vatios. `nil` = el sistema
+/// no da ese dato (p. ej. CPU/ANE/DRAM en macOS 27, cuyos contadores de
+/// IOReport están congelados), que se muestra como «n/d» y no como 0 W.
 struct PowerReading: Equatable {
-    let cpu: Double
+    let cpu: Double?
     let gpu: Double
-    let ane: Double
-    let dram: Double
-    var total: Double { cpu + gpu + ane + dram }
+    let ane: Double?
+    let dram: Double?
+    /// Consumo de todo el equipo según el SMC (pantalla incluida), si existe.
+    let system: Double?
+
+    /// Suma de los bloques del SoC que se pueden medir.
+    var blocksTotal: Double { gpu + (cpu ?? 0) + (ane ?? 0) + (dram ?? 0) }
+
+    /// El total que se enseña: el del equipo si el SMC lo da; si no, la suma de
+    /// los bloques solo si están todos (con bloques en n/d la suma sería casi
+    /// solo la GPU y parecería el consumo del equipo). `nil` = n/d.
+    var total: Double? { system ?? (hasMissingBlocks ? nil : blocksTotal) }
+
+    /// Texto del total, con «n/d» si no hay dato.
+    var totalFormatted: String { total.map { String(format: "%.2f W", $0) } ?? "n/d" }
+
+    /// Título de la cifra total: deja claro si es el equipo entero.
+    var totalLabel: String { system != nil ? "Consumo del equipo" : "Consumo" }
+
+    /// Faltan bloques del SoC (alguno es `nil`).
+    var hasMissingBlocks: Bool { cpu == nil || ane == nil || dram == nil }
 
     /// Los cuatro bloques en orden de presentación. Se muestran siempre todos
-    /// (aunque estén a ≈ 0 W en reposo) para que la lista no salte de tamaño.
+    /// (aunque estén a ≈ 0 W en reposo o no disponibles) para que la lista no
+    /// salte de tamaño.
     var components: [PowerComponent] {
         [PowerComponent(kind: .cpu,  watts: cpu),
          PowerComponent(kind: .gpu,  watts: gpu),
          PowerComponent(kind: .ane,  watts: ane),
          PowerComponent(kind: .dram, watts: dram)]
+    }
+
+    /// Escala de las barras: el bloque más alto, con un mínimo de 0,5 W.
+    var barPeak: Double { max(components.compactMap(\.watts).max() ?? 0, 0.5) }
+
+    /// Pie de la tarjeta de consumo: de dónde sale cada dato.
+    var sourceNote: String {
+        var parts = ["Bloques vía IOReport"]
+        if system != nil { parts.append("total del equipo vía SMC (pantalla incluida)") }
+        var note = parts.joined(separator: "; ") + "."
+        if hasMissingBlocks {
+            note += " CPU, Neural Engine y memoria: n/d, esta versión de macOS no los publica."
+        }
+        return note
     }
 }
 
@@ -76,9 +111,10 @@ struct PowerComponent: Identifiable {
         }
     }
     let kind: Kind
-    let watts: Double
+    /// `nil` = no disponible.
+    let watts: Double?
     var id: String { kind.rawValue }
-    var formatted: String { String(format: "%.2f W", watts) }
+    var formatted: String { watts.map { String(format: "%.2f W", $0) } ?? "n/d" }
 }
 
 /// Acceso al consumo eléctrico vía IOReport ("Energy Model"). Mantiene estado
@@ -87,8 +123,13 @@ enum PowerReader {
     static func read() -> PowerReading? {
         let p = NovaReadPower()
         guard p.valid != 0 else { return nil }
-        return PowerReading(cpu: max(0, p.cpu), gpu: max(0, p.gpu),
-                            ane: max(0, p.ane), dram: max(0, p.dram))
+        let live = p.blocksLive != 0
+        let system = NovaSystemPower()
+        return PowerReading(cpu: live ? max(0, p.cpu) : nil,
+                            gpu: max(0, p.gpu),
+                            ane: live ? max(0, p.ane) : nil,
+                            dram: live ? max(0, p.dram) : nil,
+                            system: system >= 0 ? system : nil)
     }
 }
 

@@ -99,6 +99,17 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(group.severity.color)
                 .monospacedDigit()
+            if let peak = group.peakValue {
+                Text("pico \(settings.unit.format(peak))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                InfoHint(info: "Pico: el valor más alto de las claves secundarias que "
+                    + "publica el SMC en algunos chips (p. ej. M3) junto a cada punto "
+                    + "de medida: el punto caliente instantáneo y copias con un desfase "
+                    + "fijo. Sube y baja en décimas de segundo, así que no cuenta para "
+                    + "el máximo ni la media.", compact: true)
+            }
         }
     }
 
@@ -191,22 +202,21 @@ struct PowerTab: View {
     private var powerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Consumo", systemImage: "bolt.fill")
+                Label(vm.power?.totalLabel ?? "Consumo", systemImage: "bolt.fill")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let p = vm.power {
-                    Text(String(format: "%.2f W", p.total))
+                    Text(p.totalFormatted)
                         .font(.system(.body, design: .rounded).weight(.bold))
                         .monospacedDigit()
                 }
             }
 
             if let p = vm.power {
-                let peak = max(p.components.map(\.watts).max() ?? 1, 0.5)
                 ForEach(p.components) { c in
-                    PowerBar(component: c, peak: peak)
+                    PowerBar(component: c, peak: p.barPeak)
                 }
-                Text("Vía IOReport · «Energy Model». Sin root ni entitlements.")
+                Text(p.sourceNote + " Sin root ni entitlements.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             } else {
@@ -220,7 +230,7 @@ struct PowerTab: View {
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    // Historial de consumo (área apilada por bloque = consumo total).
+    // Historial de consumo (área apilada por bloque medible del SoC).
     private var historyCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Historial (últimos 5 min)", systemImage: "chart.xyaxis.line")
@@ -285,14 +295,17 @@ struct PowerBar: View {
                 Text(component.formatted)
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(component.watts == nil ? .tertiary : .secondary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule()
-                        .fill(.tint)
-                        .frame(width: max(2, geo.size.width * CGFloat(min(1, component.watts / peak))))
+                    // Sin dato («n/d») solo se pinta la pista vacía.
+                    if let watts = component.watts {
+                        Capsule()
+                            .fill(.tint)
+                            .frame(width: max(2, geo.size.width * CGFloat(min(1, watts / peak))))
+                    }
                 }
             }
             .frame(height: 6)
