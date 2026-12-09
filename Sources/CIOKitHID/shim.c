@@ -14,8 +14,10 @@
 
 // Los lectores de potencia (IOReport) y de ventiladores (SMC) mantienen estado
 // estático NO reentrante. Se leen desde la cola de fondo del ViewModel cada 2 s,
-// pero también desde el hilo principal al generar el diagnóstico (botón 🩺), así
-// que cada API pública se serializa con su propio lock.
+// pero también desde una cola global en paralelo al generar el diagnóstico
+// (botón 🩺 o --dump), así que cada API pública se serializa con su propio lock.
+// Los volcados del diagnóstico sueltan el lock entre pasos para no frenar el
+// refresco periódico.
 static os_unfair_lock gPowerLock = OS_UNFAIR_LOCK_INIT;
 static os_unfair_lock gSMCLock = OS_UNFAIR_LOCK_INIT;
 
@@ -37,6 +39,8 @@ extern CFDictionaryRef IOReportCreateSamplesDelta(CFDictionaryRef prev, CFDictio
 extern void IOReportIterate(CFDictionaryRef samples, int (^callback)(CFDictionaryRef ch));
 extern CFStringRef IOReportChannelGetChannelName(CFDictionaryRef ch);
 extern CFStringRef IOReportChannelGetUnitLabel(CFDictionaryRef ch);
+extern CFStringRef IOReportChannelGetGroup(CFDictionaryRef ch);
+extern CFStringRef IOReportChannelGetSubGroup(CFDictionaryRef ch);
 extern int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef ch, int32_t index);
 
 // Estado persistente entre llamadas: suscripción, canales y muestra previa.
@@ -353,5 +357,123 @@ int NovaReadSMCTemperatures(NovaSMCTemperature *out, int capacity) {
     os_unfair_lock_lock(&gSMCLock);
     int n = readSMCTemperaturesUnlocked(out, capacity);
     os_unfair_lock_unlock(&gSMCLock);
+    return n;
+}
+
+// ===========================================================================
+//  Volcados crudos para el diagnóstico
+// ===========================================================================
+
+static void fourCC(unsigned int v, char out[5]) {
+    out[0] = (char)((v >> 24) & 0xFF);
+    out[1] = (char)((v >> 16) & 0xFF);
+    out[2] = (char)((v >>  8) & 0xFF);
+    out[3] = (char)( v        & 0xFF);
+    out[4] = 0;
+}
+
+// Lee una clave por índice de la tabla del SMC. Devuelve 1 si empieza por
+// `prefix` (y la rellena en `d`), 0 si no, -1 si falla. Llamar con gSMCLock.
+static int dumpSMCKeyAtUnlocked(unsigned int i, char prefix, NovaSMCKeyDump *d) {
+    SMCKeyData_t in, o;
+    memset(&in, 0, sizeof(in));
+    memset(&o, 0, sizeof(o));
+    in.data8 = kSMCGetKeyFromIndex;
+    in.data32 = i;
+    if (smcCall(&in, &o) != kIOReturnSuccess || o.result != 0) return -1;
+    unsigned int key = o.key;
+    if ((char)((key >> 24) & 0xFF) != prefix) return 0;
+
+    memset(d, 0, sizeof(*d));
+    fourCC(key, d->key);
+
+    memset(&in, 0, sizeof(in));
+    memset(&o, 0, sizeof(o));
+    in.key = key;
+    in.data8 = kSMCGetKeyInfo;
+    if (smcCall(&in, &o) != kIOReturnSuccess || o.result != 0) return 1;
+    fourCC(o.keyInfo.dataType, d->type);
+    d->size = o.keyInfo.dataSize;
+
+    SMCKeyData_t val;
+    memset(&in, 0, sizeof(in));
+    memset(&val, 0, sizeof(val));
+    in.key = key;
+    in.keyInfo.dataSize = d->size;
+    in.data8 = kSMCReadKey;
+    if (d->size <= sizeof(d->bytes) &&
+        smcCall(&in, &val) == kIOReturnSuccess && val.result == 0) {
+        memcpy(d->bytes, val.bytes, d->size);
+        d->valid = 1;
+    }
+    return 1;
+}
+
+// Recorre la tabla completa tomando gSMCLock clave a clave: así el refresco
+// periódico (temperaturas y ventiladores) puede colarse entre medias.
+int NovaDumpSMCKeys(char prefix, NovaSMCKeyDump *out, int capacity) {
+    if (!out || capacity <= 0) return 0;
+    os_unfair_lock_lock(&gSMCLock);
+    unsigned int total = 0;
+    SMCKeyData_t v; SMCKeyInfoData info;
+    if (smcOpen() == 0 && smcRead("#KEY", &v, &info) == 0 && info.dataSize >= 4) {
+        total = ((unsigned int)v.bytes[0] << 24) | ((unsigned int)v.bytes[1] << 16) |
+                ((unsigned int)v.bytes[2] << 8)  |  (unsigned int)v.bytes[3];
+    }
+    os_unfair_lock_unlock(&gSMCLock);
+
+    int n = 0;
+    for (unsigned int i = 0; i < total && n < capacity; i++) {
+        os_unfair_lock_lock(&gSMCLock);
+        int r = dumpSMCKeyAtUnlocked(i, prefix, &out[n]);
+        os_unfair_lock_unlock(&gSMCLock);
+        if (r == 1) n++;
+    }
+    return n;
+}
+
+static void cfToC(CFStringRef s, char *buf, CFIndex size) {
+    buf[0] = 0;
+    if (s) CFStringGetCString(s, buf, size, kCFStringEncodingUTF8);
+}
+
+// gPowerLock solo protege gSub/gChannels: se suelta durante la espera para no
+// bloquear el lector periódico. Las muestras son locales, no tocan su estado.
+int NovaDumpEnergyChannels(NovaEnergyChannel *out, int capacity, int sleepMS) {
+    if (!out || capacity <= 0 || sleepMS <= 0) return 0;
+    os_unfair_lock_lock(&gPowerLock);
+    CFDictionaryRef s1 = NULL;
+    if (ensureSubscription() == 0) s1 = IOReportCreateSamples(gSub, gChannels, NULL);
+    os_unfair_lock_unlock(&gPowerLock);
+    if (!s1) return 0;
+    double t1 = monotonicSeconds();
+
+    usleep((useconds_t)sleepMS * 1000);
+
+    os_unfair_lock_lock(&gPowerLock);
+    CFDictionaryRef s2 = IOReportCreateSamples(gSub, gChannels, NULL);
+    os_unfair_lock_unlock(&gPowerLock);
+    double seconds = monotonicSeconds() - t1;
+    if (!s2) { CFRelease(s1); return 0; }
+    CFDictionaryRef delta = IOReportCreateSamplesDelta(s1, s2, NULL);
+    CFRelease(s1); CFRelease(s2);
+    if (!delta) return 0;
+
+    __block int n = 0;
+    IOReportIterate(delta, ^int(CFDictionaryRef ch) {
+        if (n >= capacity) return 0;
+        NovaEnergyChannel *c = &out[n];
+        memset(c, 0, sizeof(*c));
+        cfToC(IOReportChannelGetGroup(ch), c->group, sizeof(c->group));
+        cfToC(IOReportChannelGetSubGroup(ch), c->subgroup, sizeof(c->subgroup));
+        cfToC(IOReportChannelGetChannelName(ch), c->name, sizeof(c->name));
+        CFStringRef unit = IOReportChannelGetUnitLabel(ch);
+        cfToC(unit, c->unit, sizeof(c->unit));
+        c->delta = IOReportSimpleGetIntegerValue(ch, 0);
+        c->watts = seconds > 0.001 ? energyToJoules(c->delta, unit) / seconds : 0.0;
+        n++;
+        return 0;
+    });
+    CFRelease(delta);
     return n;
 }

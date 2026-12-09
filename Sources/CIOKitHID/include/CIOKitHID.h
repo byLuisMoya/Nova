@@ -86,4 +86,39 @@ typedef struct {
 /// (0 si el SMC no está accesible o el chip no publica esas claves).
 int NovaReadSMCTemperatures(NovaSMCTemperature *out, int capacity);
 
+// ---------------------------------------------------------------------------
+//  Volcados crudos para el diagnóstico
+// ---------------------------------------------------------------------------
+//  Solo los usa el informe de diagnóstico, para ver qué publica un chip concreto
+//  y elegir las claves y canales correctos. La app no los llama en el refresco.
+
+/// Una clave del SMC tal cual: nombre, tipo, tamaño y bytes sin interpretar.
+typedef struct {
+    char          key[5];     // clave de 4 letras, terminada en NUL
+    char          type[5];    // tipo FourCC ("flt ", "ui8 ", "sp78"…), terminado en NUL
+    unsigned int  size;       // tamaño del dato en bytes
+    unsigned char bytes[32];  // dato crudo (los primeros `size` bytes)
+    int           valid;      // 1 si se pudo leer el valor
+} NovaSMCKeyDump;
+
+/// Vuelca TODAS las claves del SMC que empiezan por `prefix` (p. ej. 'T'),
+/// sea cual sea su tipo. Escribe hasta `capacity` y devuelve cuántas escribió.
+/// Recorre la tabla completa del SMC: es lento, solo para diagnóstico.
+int NovaDumpSMCKeys(char prefix, NovaSMCKeyDump *out, int capacity);
+
+/// Un canal del grupo "Energy Model" de IOReport y su potencia media.
+typedef struct {
+    char    group[64];
+    char    subgroup[64];
+    char    name[64];
+    char    unit[16];
+    int64_t delta;   // energía cruda acumulada en el intervalo (en `unit`)
+    double  watts;   // potencia media (0 si la unidad no es de energía conocida)
+} NovaEnergyChannel;
+
+/// Mide durante `sleepMS` ms todos los canales del grupo "Energy Model", sin
+/// filtrar por nombre. Escribe hasta `capacity` y devuelve cuántos escribió
+/// (0 si IOReport no está disponible).
+int NovaDumpEnergyChannels(NovaEnergyChannel *out, int capacity, int sleepMS);
+
 #endif /* CIOKitHID_h */

@@ -495,6 +495,19 @@ Dos vías:
 
   Imprime el informe por pantalla y lo guarda en `./Nova-sensores.txt`.
 
+Desde la 1.9 el informe acaba con un **volcado crudo** para adaptar Nova a un
+chip nuevo:
+
+- Modelo (`hw.model`) y núcleos por tipo (`hw.perflevel*`).
+- **Todas** las claves `T*` del SMC, de cualquier tipo, con su valor
+  decodificado y leídas dos veces con 1 s de diferencia: `~` marca las que
+  cambian (lecturas en vivo; las fijas suelen ser umbrales) y `*` las que Nova
+  usa como CPU/GPU.
+- **Todos** los canales del grupo «Energy Model» de IOReport, con unidad, delta
+  y vatios, sin filtrar por nombre.
+
+El informe tarda unos segundos; desde la app se genera en segundo plano.
+
 Ejemplo (Apple M5): por HID, todos `PMU tdie/tdev` → `[SoC]`, más
 `NAND CH0 temp` → `[SSD]` y `gas gauge battery` → `[Batería]`; del SMC,
 `CPU P-core Tp**` / `CPU E-core Te**` → `[CPU]` y `GPU Tg**` → `[GPU]`.

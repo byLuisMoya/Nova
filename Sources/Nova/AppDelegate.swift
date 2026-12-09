@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let settings = AppSettings.shared
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+    /// Hay un informe de diagnóstico generándose (ver `runDiagnostics`).
+    private var isRunningDiagnostics = false
     private var mainWindow: NSWindow?
     /// Posición y tamaño de la ventana principal al cerrarla, para reabrirla igual.
     private var mainWindowFrame: NSRect?
@@ -154,14 +156,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     /// Usa el directorio temporal para no requerir permisos de TCC (Escritorio,
     /// Documentos…).
     func runDiagnostics() {
+        // Un informe a la vez: varios clics seguidos solo repetirían el trabajo
+        // y abrirían el Finder una vez por clic.
+        guard !isRunningDiagnostics else { return }
+        isRunningDiagnostics = true
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("Nova-sensores.txt")
-        do {
-            try Diagnostics.writeReport(to: url)
-            popover.performClose(nil)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            NSLog("Nova: no se pudo escribir el diagnóstico: \(error)")
+        // El informe tarda unos segundos (muestreos de SMC e IOReport): fuera
+        // del hilo principal para no congelar la barra de menú.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try Diagnostics.writeReport(to: url) }
+            DispatchQueue.main.async {
+                self.isRunningDiagnostics = false
+                self.popover.performClose(nil)
+                switch result {
+                case .success:
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                case .failure(let error):
+                    NSLog("Nova: no se pudo escribir el diagnóstico: \(error)")
+                    let alert = NSAlert()
+                    alert.messageText = "No se pudo guardar el diagnóstico"
+                    alert.informativeText = error.localizedDescription
+                    alert.alertStyle = .warning
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
+            }
         }
     }
 
